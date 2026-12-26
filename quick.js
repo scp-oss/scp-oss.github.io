@@ -1,11 +1,11 @@
 /* Лампа: «Смотреть сразу» — одна кнопка: лучшая раздача → плеер.
  * Выбор: живые раздачи → лучшее качество → в нём самая большая из хорошо сидируемых → проверка живых сидов.
  * Сериал: раздача с нужным сезоном → сразу первая недосмотренная серия.
- * NETH, v1.5 (2026-12-26): качество важнее сидов; в качестве — самая большая из сидируемых */
+ * NETH, v1.6 (2026-12-26): качество важнее сидов; в качестве — самая большая из сидируемых */
 (function () {
   'use strict';
   if (window.neth_quick_play) return;
-  window.neth_quick_play = '1.5';
+  window.neth_quick_play = '1.6';
 
   var S = Lampa.Storage;
   var CAM = /\b(cam|camrip|ts|tc|telesync|telecine|hdts|hdtc|экранк|звук с ts)\b/i;
@@ -41,6 +41,7 @@
     P('nq_live', 'trigger', null, true, 'Проверять сиды', 'Перед выбором подключиться к лучшим раздачам и посчитать живых сидов (5–8 с)');
     P('nq_autoplay', 'trigger', null, true, 'Запускать сразу', 'Фильм — самый большой видеофайл, сериал — первая недосмотренная серия');
     P('nq_first', 'trigger', null, true, 'Кнопка первой', 'Ставить «Смотреть сразу» первой в карточке');
+    P('nq_nofiles', 'trigger', null, true, 'Без окна «Файлы»', 'При внешнем плеере сразу оставаться на карточке фильма');
     P('nq_remember', 'trigger', null, true, 'Помнить раздачу', 'Повторно открывать ту же раздачу фильма — плеер (nPlayer, mpv) продолжит с места. Другую раздачу можно выбрать в «Торрентах»');
   }
 
@@ -258,6 +259,7 @@
         noty((again ? 'Та же раздача, что в прошлый раз: ' : '') + (best.Title || '').slice(0, 90) + ' · ' + (best.size || Lampa.Utils.bytesToSize(best.Size)) + live);
         memSet(movie, season, best);
         quick = { serial: serial, season: season, at: Date.now() };
+        if (S.get('nq_autoplay', true) && S.get('nq_nofiles', true)) hush(true);
         // раздача уже добавлена при проверке — открываем по хэшу, без повторного добавления
         if (best.nq_hash && Lampa.Torrent.open) Lampa.Torrent.open(best.nq_hash, movie);
         else Lampa.Torrent.start(best, movie);
@@ -307,9 +309,35 @@
     }
   });
 
+  // ---------- без окна «Файлы» ----------
+  // На время запуска окно списка файлов скрыто; после старта внешнего плеера (mpv, nPlayer, VLC) оно закрывается
+  // и остаётся карточка фильма. Torrent.close() не зовём: он удаляет раздачу из TorrServer и рвёт поток.
+  var hushTimer = 0;
+  function hush(on) {
+    if (!document.getElementById('nq-hush-css')) {
+      var st = document.createElement('style'); st.id = 'nq-hush-css';
+      st.textContent = 'body.nq-hush .modal{visibility:hidden!important}';
+      document.head.appendChild(st);
+    }
+    clearTimeout(hushTimer);
+    document.body.classList.toggle('nq-hush', !!on);
+    if (on) hushTimer = setTimeout(function () { hush(false); }, 25000); // запуск не удался — показываем список
+  }
+  function closeFiles() {
+    setTimeout(function () {
+      var inner = false;
+      try { inner = Lampa.Player.opened && Lampa.Player.opened(); } catch (e) {}
+      if (!inner && S.get('nq_nofiles', true)) {
+        try { Lampa.Modal.close(); } catch (e) {}
+        try { Lampa.Controller.toggle('content'); } catch (e) {}
+      }
+      hush(false);
+    }, 900);
+  }
+
   function autoplay(q, list) {
     var vids = list.filter(function (x) { return VIDEO.test(x.el.path || ''); });
-    if (!vids.length) return;
+    if (!vids.length) return hush(false);
     var pick;
     if (q.serial) {
       var eps = vids.filter(function (x) { return x.el.episode && (!q.season || !x.el.season || x.el.season == q.season); });
@@ -319,7 +347,7 @@
     } else {
       pick = vids.slice().sort(function (a, b) { return (b.el.length || 0) - (a.el.length || 0); })[0];
     }
-    if (pick) pick.item.trigger('hover:enter');
+    if (pick) { pick.item.trigger('hover:enter'); closeFiles(); } else hush(false);
   }
 
   // ---------- кнопка ----------
