@@ -1,11 +1,11 @@
 /* Лампа: «Смотреть сразу» — одна кнопка: лучшая раздача → плеер.
  * Выбор: живые раздачи → лучшее качество → в нём самая большая из хорошо сидируемых → проверка живых сидов.
  * Сериал: раздача с нужным сезоном → сразу первая недосмотренная серия.
- * NETH, v1.4 (2026-12-26): качество важнее сидов; в качестве — самая большая из сидируемых */
+ * NETH, v1.5 (2026-12-26): качество важнее сидов; в качестве — самая большая из сидируемых */
 (function () {
   'use strict';
   if (window.neth_quick_play) return;
-  window.neth_quick_play = '1.4';
+  window.neth_quick_play = '1.5';
 
   var S = Lampa.Storage;
   var CAM = /\b(cam|camrip|ts|tc|telesync|telecine|hdts|hdtc|экранк|звук с ts)\b/i;
@@ -41,6 +41,7 @@
     P('nq_live', 'trigger', null, true, 'Проверять сиды', 'Перед выбором подключиться к лучшим раздачам и посчитать живых сидов (5–8 с)');
     P('nq_autoplay', 'trigger', null, true, 'Запускать сразу', 'Фильм — самый большой видеофайл, сериал — первая недосмотренная серия');
     P('nq_first', 'trigger', null, true, 'Кнопка первой', 'Ставить «Смотреть сразу» первой в карточке');
+    P('nq_remember', 'trigger', null, true, 'Помнить раздачу', 'Повторно открывать ту же раздачу фильма — плеер (nPlayer, mpv) продолжит с места. Другую раздачу можно выбрать в «Торрентах»');
   }
 
   // ---------- выбор раздачи ----------
@@ -230,11 +231,51 @@
     });
   }
 
+  // ---------- память раздачи ----------
+  // Плееры (nPlayer, mpv, VLC) помнят позицию по адресу потока. Чтобы фильм продолжался с места,
+  // при повторном «Смотреть сразу» открываем ту же раздачу, что и в прошлый раз.
+  function memKey(movie, season) { return (movie.name ? 'tv' : 'mv') + (movie.id || movie.original_title || movie.title) + (movie.name ? ':s' + season : ''); }
+  function memGet(movie, season) {
+    if (!S.get('nq_remember', true)) return null;
+    var all = S.get('nq_last', {}) || {}, r = all[memKey(movie, season)];
+    return r && (r.MagnetUri || r.Link) && Date.now() - (r.at || 0) < 180 * 864e5 ? r : null;
+  }
+  function memSet(movie, season, b) {
+    var all = S.get('nq_last', {}) || {}, keys = Object.keys(all);
+    if (keys.length > 300) keys.sort(function (a, c) { return (all[a].at || 0) - (all[c].at || 0); }).slice(0, keys.length - 300).forEach(function (k) { delete all[k]; });
+    all[memKey(movie, season)] = { MagnetUri: b.MagnetUri, Link: b.Link, Title: b.Title, Size: b.Size, size: b.size, at: Date.now() };
+    S.set('nq_last', all);
+  }
+
   function run(movie) {
     if (!Lampa.Torserver.url()) return noty('Не задан TorrServer в настройках');
     var serial = !!movie.name;
     var go = function (season) {
       Lampa.Loading.start(function () { Lampa.Loading.stop(); quick = null; });
+      var open = function (best, again) {
+        Lampa.Loading.stop();
+        var live = best.nq_live ? ' · пиров в сети ' + best.nq_live.total : '';
+        noty((again ? 'Та же раздача, что в прошлый раз: ' : '') + (best.Title || '').slice(0, 90) + ' · ' + (best.size || Lampa.Utils.bytesToSize(best.Size)) + live);
+        memSet(movie, season, best);
+        quick = { serial: serial, season: season, at: Date.now() };
+        // раздача уже добавлена при проверке — открываем по хэшу, без повторного добавления
+        if (best.nq_hash && Lampa.Torrent.open) Lampa.Torrent.open(best.nq_hash, movie);
+        else Lampa.Torrent.start(best, movie);
+      };
+      var prev = memGet(movie, season);
+      if (prev) {
+        if (Lampa.Loading.setText) Lampa.Loading.setText('Открываю ту же раздачу…');
+        var r = JSON.parse(JSON.stringify(prev));
+        return probe(r, 4000, function (v) {
+          r.nq_live = v;
+          if (r.nq_hash && (!v || v.total >= 1 || v.seeds >= 1)) return open(r, true);
+          if (r.nq_hash) drop(r.nq_hash);
+          if (Lampa.Loading.setText) Lampa.Loading.setText('Прошлая раздача мертва — ищу другую…');
+          find();
+        });
+      }
+      find();
+      function find() {
       Lampa.Loading.setText ? Lampa.Loading.setText('Ищу раздачи…') : 0;
       search(movie, season, function (res) {
         var cands = filter(res, movie, season);
@@ -243,14 +284,10 @@
         choose(cands, function (best) {
           Lampa.Loading.stop();
           if (!best) return noty('Не выбрал раздачу');
-          var live = best.nq_live ? ' · пиров в сети ' + best.nq_live.total : '';
-          noty((best.Title || '').slice(0, 90) + ' · ' + (best.size || Lampa.Utils.bytesToSize(best.Size)) + live);
-          quick = { serial: serial, season: season, at: Date.now() };
-          // раздача уже добавлена при проверке — открываем по хэшу, без повторного добавления
-          if (best.nq_hash && Lampa.Torrent.open) Lampa.Torrent.open(best.nq_hash, movie);
-          else Lampa.Torrent.start(best, movie);
+          open(best, false);
         });
       }, function (e) { Lampa.Loading.stop(); noty('Парсер не ответил: ' + (e || '')); });
+      }
     };
     if (serial) askSeason(movie, go); else go(0);
   }
