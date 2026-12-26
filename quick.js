@@ -1,11 +1,11 @@
 /* Лампа: «Смотреть сразу» — одна кнопка: лучшая раздача → плеер.
  * Выбор: живые раздачи → лучшее качество → в нём самая большая из хорошо сидируемых → проверка живых сидов.
  * Сериал: раздача с нужным сезоном → сразу первая недосмотренная серия.
- * NETH, v1.3 (2026-12-26): качество важнее сидов; в качестве — самая большая из сидируемых */
+ * NETH, v1.4 (2026-12-26): качество важнее сидов; в качестве — самая большая из сидируемых */
 (function () {
   'use strict';
   if (window.neth_quick_play) return;
-  window.neth_quick_play = '1.3';
+  window.neth_quick_play = '1.4';
 
   var S = Lampa.Storage;
   var CAM = /\b(cam|camrip|ts|tc|telesync|telecine|hdts|hdtc|экранк|звук с ts)\b/i;
@@ -302,6 +302,24 @@
     window.neth_quick = { run: run, filter: filter, choose: choose, rank: rank, search: search };
   }
 
+
+  // Название в «Расширениях»: Лампа берёт его из списка плагинов, а при добавлении по ссылке оно пустое.
+  // Плагин находит себя в списке по ссылке и вписывает название и автора (один раз, своё имя пользователя не трогает).
+  function selfName() {
+    try {
+      Lampa.Manifest.plugins = { type: 'other', name: 'Смотреть сразу', description: 'Одна кнопка: лучшая раздача и сразу плеер', author: '@scp-oss' };
+    } catch (e) {}
+    try {
+      var list = Lampa.Plugins.get(), changed = false;
+      list.forEach(function (p) {
+        if (p && typeof p.url === 'string' && /quick\.js(\?|$)/i.test(p.url) && (!p.name || p.name === p.url)) {
+          p.name = 'Смотреть сразу'; p.author = '@scp-oss'; changed = true;
+        }
+      });
+      if (changed) Lampa.Plugins.save();
+    } catch (e) {}
+  }
+  if (window.appready) selfName(); else Lampa.Listener.follow('app', function (e) { if (e.type === 'ready') selfName(); });
   if (window.appready) start();
   else Lampa.Listener.follow('app', function (e) { if (e.type === 'ready') start(); });
 })();
