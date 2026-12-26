@@ -1,11 +1,11 @@
 /* Лампа: «Смотреть сразу» — одна кнопка: лучшая раздача → плеер.
  * Выбор: живые раздачи → лучшее качество → в нём самая большая из хорошо сидируемых → проверка живых сидов.
  * Сериал: раздача с нужным сезоном → сразу первая недосмотренная серия.
- * NETH, v1.6 (2026-12-26): качество важнее сидов; в качестве — самая большая из сидируемых */
+ * NETH, v1.7 (2026-12-26): качество важнее сидов; в качестве — самая большая из сидируемых */
 (function () {
   'use strict';
   if (window.neth_quick_play) return;
-  window.neth_quick_play = '1.6';
+  window.neth_quick_play = '1.7';
 
   var S = Lampa.Storage;
   var CAM = /\b(cam|camrip|ts|tc|telesync|telecine|hdts|hdtc|экранк|звук с ts)\b/i;
@@ -323,6 +323,22 @@
     document.body.classList.toggle('nq-hush', !!on);
     if (on) hushTimer = setTimeout(function () { hush(false); }, 25000); // запуск не удался — показываем список
   }
+  // Надпись «Ждите…» на карточке, пока внешний плеер запускается (до потери фокуса окном или 20 с)
+  function waitBanner() {
+    var old = document.getElementById('nq-wait'); if (old) old.remove();
+    var d = document.createElement('div'); d.id = 'nq-wait';
+    d.style.cssText = 'position:fixed;left:50%;bottom:8%;transform:translateX(-50%);z-index:9999;padding:1em 1.8em;border-radius:1em;' +
+      'background:rgba(0,0,0,.85);color:#fff;font-size:1.6em;display:flex;align-items:center;gap:.8em;box-shadow:0 0 2em rgba(0,0,0,.6)';
+    d.innerHTML = '<span style="width:1em;height:1em;border:.18em solid rgba(255,255,255,.3);border-top-color:#fff;border-radius:50%;display:inline-block;animation:nqspin 1s linear infinite"></span>Ждите, плеер скоро откроется…';
+    if (!document.getElementById('nq-spin-css')) { var st = document.createElement('style'); st.id = 'nq-spin-css'; st.textContent = '@keyframes nqspin{to{transform:rotate(360deg)}}'; document.head.appendChild(st); }
+    document.body.appendChild(d);
+    var t0 = Date.now(), done = function () { if (d.parentNode) d.remove(); window.removeEventListener('blur', blur); document.removeEventListener('visibilitychange', vis); clearTimeout(tm); };
+    var blur = function () { if (Date.now() - t0 > 500) done(); };
+    var vis = function () { if (document.hidden) done(); };
+    var tm = setTimeout(done, 20000);
+    window.addEventListener('blur', blur); document.addEventListener('visibilitychange', vis);
+  }
+
   function closeFiles() {
     setTimeout(function () {
       var inner = false;
@@ -330,6 +346,7 @@
       if (!inner && S.get('nq_nofiles', true)) {
         try { Lampa.Modal.close(); } catch (e) {}
         try { Lampa.Controller.toggle('content'); } catch (e) {}
+        waitBanner();
       }
       hush(false);
     }, 900);
