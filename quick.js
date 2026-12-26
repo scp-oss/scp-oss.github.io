@@ -1,11 +1,11 @@
 /* Лампа: «Смотреть сразу» — одна кнопка: лучшая раздача → плеер.
  * Выбор: живые раздачи → лучшее качество → в нём самая большая из хорошо сидируемых → проверка живых сидов.
  * Сериал: раздача с нужным сезоном → сразу первая недосмотренная серия.
- * NETH, v1.7 (2026-12-26): качество важнее сидов; в качестве — самая большая из сидируемых */
+ * NETH, v1.8 (2026-12-26): качество важнее сидов; в качестве — самая большая из сидируемых */
 (function () {
   'use strict';
   if (window.neth_quick_play) return;
-  window.neth_quick_play = '1.7';
+  window.neth_quick_play = '1.8';
 
   var S = Lampa.Storage;
   var CAM = /\b(cam|camrip|ts|tc|telesync|telecine|hdts|hdtc|экранк|звук с ts)\b/i;
@@ -231,6 +231,32 @@
       onBack: function () { Lampa.Controller.toggle(ctrl); }
     });
   }
+
+  // ---------- свой плеер на каждом устройстве ----------
+  // Синхронизация настроек (аккаунт, облачные плагины) переносит «Тип плеера» между устройствами:
+  // с iPhone приезжает infuse, на Android такого нет — Лампа открывает встроенный. Каждое устройство помнит
+  // свой плеер (ключ с именем платформы) и возвращает его, если пришло значение, которого здесь не бывает.
+  var PKEYS = ['player', 'player_torrent', 'player_iptv'];
+  function platformName() { try { var P = Lampa.Platform; return P.is('android') ? 'android' : (P.is('apple') || P.is('apple_tv')) ? 'apple' : ''; } catch (e) { return ''; } }
+  function validPlayer(pf, v) {
+    if (!v) return false;
+    if (pf === 'android') return v === 'inner' || v === 'android';
+    if (pf === 'apple') return !/^(android|tizen|webos|orsay|netcast|mpv|vlc_win)$/.test(v);
+    return true;
+  }
+  function guardPlayer() {
+    var pf = platformName(); if (!pf) return;
+    PKEYS.forEach(function (k) {
+      var v = Lampa.Storage.get(k, ''), mine = 'nq_' + pf + '_' + k;
+      if (validPlayer(pf, v)) { if (Lampa.Storage.get(mine, '') !== v) Lampa.Storage.set(mine, v); return; }
+      var back = Lampa.Storage.get(mine, '') || (pf === 'android' ? 'android' : '');
+      if (back && back !== v) { Lampa.Storage.set(k, back); console.log('neth_quick', 'плеер', k, v, '→', back); }
+    });
+  }
+  try {
+    guardPlayer();
+    Lampa.Storage.listener.follow('change', function (e) { if (e && PKEYS.indexOf(e.name) >= 0) setTimeout(guardPlayer, 50); });
+  } catch (e) {}
 
   // ---------- память раздачи ----------
   // Плееры (nPlayer, mpv, VLC) помнят позицию по адресу потока. Чтобы фильм продолжался с места,
