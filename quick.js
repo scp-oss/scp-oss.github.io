@@ -1,11 +1,11 @@
 /* Лампа: «Смотреть сразу» — одна кнопка: лучшая раздача → плеер.
  * Выбор: живые раздачи → лучшее качество → в нём самая большая из хорошо сидируемых → проверка живых сидов.
  * Сериал: раздача с нужным сезоном → сразу первая недосмотренная серия.
- * NETH, v1.8 (2026-12-26): качество важнее сидов; в качестве — самая большая из сидируемых */
+ * NETH, v1.9 (2026-12-30): «Авто» — предел качества по экрану и железу; если приставка видео не показала, запоминает это и предлагает полегче */
 (function () {
   'use strict';
   if (window.neth_quick_play) return;
-  window.neth_quick_play = '1.8';
+  window.neth_quick_play = '1.9';
 
   var S = Lampa.Storage;
   var CAM = /\b(cam|camrip|ts|tc|telesync|telecine|hdts|hdtc|экранк|звук с ts)\b/i;
@@ -30,8 +30,16 @@
         field: { name: title, description: descr }
       });
     };
-    P('nq_quality', 'select', { any: 'Любое', '2160': 'До 4K', '1080': 'До 1080p', '720': 'До 720p' }, 'any',
-      'Качество', 'Не выше выбранного');
+    P('nq_quality', 'select', { auto: 'Авто', any: 'Любое', '2160': 'До 4K', '1080': 'До 1080p', '720': 'До 720p' }, 'auto',
+      'Качество', 'Авто — по экрану и железу этого устройства. Остальное — не выше выбранного');
+    P('nq_screen', 'select', { auto: 'Определять', '2160': '4K', '1080': 'Full HD', '720': 'HD' }, 'auto',
+      'Экран', 'Для «Авто». Приставки на Android не сообщают разрешение телевизора — укажите его здесь');
+    Lampa.SettingsApi.addParam({
+      component: 'neth_quick', param: { name: 'nq_device', type: 'button' },
+      field: { name: 'Это устройство', description: 'Нажмите, чтобы забыть, какое видео здесь не пошло' },
+      onRender: function (item) { setTimeout(function () { item.find('.settings-param__descr').text(describe() + '. Нажмите, чтобы забыть, какое видео здесь не пошло'); }, 10); },
+      onChange: function () { devSet({}); noty('Забыто. ' + describe()); }
+    });
     P('nq_maxgb', 'select', { '0': 'Без ограничения', '10': '10 ГБ', '20': '20 ГБ', '40': '40 ГБ', '60': '60 ГБ', '100': '100 ГБ' }, '0',
       'Максимальный размер', 'Для фильма; у сериала — на один сезон');
     P('nq_browser', 'select', { auto: 'Авто', off: 'Выключено' }, 'auto',
@@ -43,6 +51,86 @@
     P('nq_first', 'trigger', null, true, 'Кнопка первой', 'Ставить «Смотреть сразу» первой в карточке');
     P('nq_nofiles', 'trigger', null, true, 'Без окна «Файлы»', 'При внешнем плеере сразу оставаться на карточке фильма');
     P('nq_remember', 'trigger', null, true, 'Помнить раздачу', 'Повторно открывать ту же раздачу фильма — плеер (nPlayer, mpv) продолжит с места. Другую раздачу можно выбрать в «Торрентах»');
+  }
+
+  // ---------- железо и экран ----------
+  // Память об устройстве — прямо в localStorage с именем модели: синхронизация настроек Лампы не должна
+  // переносить пределы слабой приставки на другие устройства.
+  var hw = { info: [], maxq: 0, nohdr: false, nohevc: false, screen: 0 };
+  function is(n) { try { return !!Lampa.Platform.is(n); } catch (e) { return false; } }
+  function model() {
+    var ua = navigator.userAgent || '', m = ua.match(/Android[^;)]*;\s*([^;)]+?)(?:\s+Build\/[^;)]*)?[;)]/);
+    return m ? m[1].trim() : is('tizen') ? 'Samsung TV' : is('webos') ? 'LG TV' : (ua.match(/iPhone|iPad|Apple TV|Macintosh|Windows|Linux/) || ['?'])[0];
+  }
+  function devKey() { return 'nq_dev_' + model().replace(/[^\w+-]+/g, '_'); }
+  function devGet() { try { return JSON.parse(localStorage.getItem(devKey()) || '{}') || {}; } catch (e) { return {}; } }
+  function devSet(v) { try { localStorage.setItem(devKey(), JSON.stringify(v)); } catch (e) {} }
+
+  // Проверенные вручную устройства: прошивка заявляет 4K HEVC, а на деле не показывает
+  var KNOWN = [{ re: /^HK1 Max/i, maxq: 1080, nohdr: true }];
+
+  function detect() {
+    var m = model();
+    KNOWN.forEach(function (k) { if (k.re.test(m)) { hw.maxq = k.maxq || 0; hw.nohdr = !!k.nohdr; } });
+    // телевизоры говорят о своей панели прямо
+    try {
+      if (is('tizen') && window.webapis) {
+        hw.screen = (webapis.productinfo.isUdPanelSupported && webapis.productinfo.isUdPanelSupported()) ? 2160 : 1080;
+        try { if (!webapis.avinfo.isHdrTvSupport()) hw.nohdr = true; } catch (e) {}
+      }
+      if (is('webos') && window.webOS && webOS.deviceInfo) webOS.deviceInfo(function (d) {
+        if (d.uhd !== undefined || d.screenWidth) hw.screen = d.uhd || d.screenWidth >= 3840 ? 2160 : 1080;
+        if (d.hdr10 === false && !d.dolbyVision) hw.nohdr = true;
+      });
+    } catch (e) {}
+    // телефоны, планшеты, компьютеры: физические точки экрана. У приставок на Android это размер интерфейса, а не телевизора
+    if (!hw.screen && window.screen) {
+      var k = window.devicePixelRatio || 1, a = Math.round(screen.width * k), b = Math.round(screen.height * k), long = Math.max(a, b), short = Math.min(a, b);
+      hw.px = long + '×' + short;
+      if (is('android') && tvBox()) { if (short >= 2100) hw.screen = 2160; }
+      else if (!is('apple_tv') && long) hw.screen = long >= 2500 && short >= 1390 ? 2160 : long >= 1700 || short >= 1000 ? 1080 : 720;
+    }
+    decoders();
+  }
+  function tvBox() {
+    try { if (Lampa.Platform.tv && Lampa.Platform.tv()) return true; } catch (e) {}
+    return !/Mobile/i.test(navigator.userAgent || '') && !('ontouchstart' in window && screen.width < 900);
+  }
+  // Браузер спрашиваем осторожно: верим отказу, только если тот же кодек в меньшем размере он поддерживает
+  function decoders() {
+    var mc = navigator.mediaCapabilities;
+    if (!is('android') || !mc || !mc.decodingInfo) return;
+    var res = {}, ask = function (n, codec, w, h) {
+      try { mc.decodingInfo({ type: 'file', video: { contentType: 'video/mp4; codecs="' + codec + '"', width: w, height: h, bitrate: 2e7, framerate: 24 } })
+        .then(function (r) { res[n] = r.supported; if (res.fhd && res.uhd === false && (!hw.maxq || hw.maxq > 1080)) hw.maxq = 1080; if (res.fhd && res.ten === false) hw.nohdr = true; }, function () {}); } catch (e) {}
+    };
+    ask('fhd', 'hvc1.1.6.L120.B0', 1920, 1080); ask('uhd', 'hvc1.1.6.L153.B0', 3840, 2160); ask('ten', 'hvc1.2.4.L120.B0', 1920, 1080);
+  }
+
+  // Предел для этого устройства: железо (заявленное, известное, выученное) и экран
+  function limits() {
+    var set = field('nq_quality', 'auto'), L = { maxq: 0, nohdr: false, nohevc: false, soft: 0, why: '' };
+    if (set !== 'auto') { L.maxq = set === 'any' ? 0 : +set; return L; }
+    var d = devGet(), sc = field('nq_screen', 'auto'), scr = sc === 'auto' ? hw.screen : +sc;
+    var h = Math.min(hw.maxq || 9999, d.maxq || 9999); L.maxq = h === 9999 ? 0 : h;
+    L.nohdr = !!(hw.nohdr || d.nohdr); L.nohevc = !!(hw.nohevc || d.nohevc);
+    if (scr && scr < 2160 && (!L.maxq || scr < L.maxq)) L.soft = scr;
+    L.why = L.soft ? 'экран ' + name(L.soft) : L.maxq ? (d.maxq && d.maxq <= L.maxq ? '4K здесь не пошло' : 'железо') : '';
+    return L;
+  }
+  function name(q) { return q >= 2160 ? '4K' : q >= 1080 ? '1080p' : q + 'p'; }
+  function describe() {
+    var L = limits(), q = L.soft || L.maxq, auto = field('nq_quality', 'auto') === 'auto';
+    if (!auto) return model() + ': выбрано вручную, «Авто» выключено';
+    return model() + (hw.px ? ', экран ' + hw.px : '') + ': ' + (q ? 'до ' + name(q) + (L.why ? ' (' + L.why + ')' : '') : 'без ограничения') + (L.nohdr ? ', без HDR' : '') + (L.nohevc ? ', без HEVC' : '');
+  }
+  function fits(r, L, noSoft) {
+    var q = quality(r);
+    if (L.maxq && q > L.maxq) return false;
+    if (!noSoft && L.soft && q > L.soft) return false;
+    if (L.nohdr && hdr(r)) return false;
+    if (L.nohevc && hevc(r)) return false;
+    return true;
   }
 
   // ---------- выбор раздачи ----------
@@ -68,7 +156,16 @@
     if (r.ffprobe && r.ffprobe.length) {
       return r.ffprobe.some(function (s) { return s.codec_type === 'video' && /hevc|h265|av1/i.test(s.codec_name || ''); });
     }
-    return /hevc|h\.?265|x265|\bdv\b|dolby vision|hdr/i.test(r.Title || '');
+    return /hevc|h\.?265|x265/i.test(r.Title || '') || hdr(r);
+  }
+
+  // HDR, Dolby Vision и 10 бит. «HDRezka» и «HDRip» — не HDR
+  function hdr(r) {
+    if (r.ffprobe && r.ffprobe.length) {
+      var v = r.ffprobe.filter(function (s) { return s.codec_type === 'video'; })[0];
+      if (v && (v.color_transfer || v.pix_fmt)) return /2084|b67/.test(v.color_transfer || '') || /10(le|be)/.test(v.pix_fmt || '');
+    }
+    return /\bhdr(10)?(\+|\b)|\bdv\b|dolby.?vision|\b10.?bit/i.test(r.Title || '');
   }
 
   function seasonsOf(r) {
@@ -82,9 +179,9 @@
     return out;
   }
 
-  function filter(list, movie, season) {
+  function filter(list, movie, season, noSoft) {
     var year = parseInt(((movie.release_date || movie.first_air_date || '') + '').slice(0, 4)) || 0;
-    var maxq = field('nq_quality', 'any'), maxgb = num('nq_maxgb', 0), web = html5(), serial = !!movie.name;
+    var L = limits(), maxgb = num('nq_maxgb', 0), web = html5(), serial = !!movie.name;
     return list.filter(function (r) {
       if (!(r.MagnetUri || r.Link)) return false;
       var t = r.Title || '';
@@ -92,7 +189,7 @@
       if (/\b3d\b/i.test(t) && !/3d/i.test(movie.title || movie.name || '')) return false;
       if (!r.Size || r.Size < 300 * 1048576) return false;
       var q = quality(r);
-      if (maxq !== 'any' && q > +maxq) return false;
+      if (!fits(r, L, noSoft)) return false;
       if (!serial && year) {
         var ry = (r.info && r.info.relased) || +((t.match(/\b(19|20)\d{2}\b/) || [0])[0]);
         if (ry && Math.abs(ry - year) > 1) return false;
@@ -140,7 +237,7 @@
 
   function hasRu(r) {
     if (r.info && r.info.voices && r.info.voices.length) return true;
-    return /(дубляж|\bдб\b|\bd\b|\bп[дмо]\b|\bp\d?\b|\bmvo\b|\bavo\b|рус|rus|многоголос|одноголос|lostfilm|newstudio|hdrezka|кубик|jaskier|tvshows|amedia|ozz)/i.test(r.Title || '');
+    return /(дубляж|(?:^|[^а-яё])(?:дб|п[дмо])(?![а-яё])|\bd\b|\bp\d?\b|\bmvo\b|\bavo\b|рус|rus|многоголос|одноголос|lostfilm|newstudio|hdrezka|кубик|jaskier|tvshows|amedia|ozz)/i.test(r.Title || '');
   }
 
   // рейтинг: живые → лучшее качество → (в нём) самая большая из хорошо сидируемых
@@ -265,7 +362,7 @@
   function memGet(movie, season) {
     if (!S.get('nq_remember', true)) return null;
     var all = S.get('nq_last', {}) || {}, r = all[memKey(movie, season)];
-    return r && (r.MagnetUri || r.Link) && Date.now() - (r.at || 0) < 180 * 864e5 ? r : null;
+    return r && (r.MagnetUri || r.Link) && fits(r, limits()) && Date.now() - (r.at || 0) < 180 * 864e5 ? r : null;
   }
   function memSet(movie, season, b) {
     var all = S.get('nq_last', {}) || {}, keys = Object.keys(all);
@@ -282,14 +379,15 @@
       var open = function (best, again) {
         Lampa.Loading.stop();
         var live = best.nq_live ? ' · пиров в сети ' + best.nq_live.total : '';
-        noty((again ? 'Та же раздача, что в прошлый раз: ' : '') + (best.Title || '').slice(0, 90) + ' · ' + (best.size || Lampa.Utils.bytesToSize(best.Size)) + live);
+        noty((again ? 'Та же раздача, что в прошлый раз: ' : '') + (best.Title || '').slice(0, 90) + ' · ' + (best.size || Lampa.Utils.bytesToSize(best.Size)) + live + lim());
         memSet(movie, season, best);
-        quick = { serial: serial, season: season, at: Date.now() };
+        quick = { serial: serial, season: season, at: Date.now(), movie: movie, best: best };
         if (S.get('nq_autoplay', true) && S.get('nq_nofiles', true)) hush(true);
         // раздача уже добавлена при проверке — открываем по хэшу, без повторного добавления
         if (best.nq_hash && Lampa.Torrent.open) Lampa.Torrent.open(best.nq_hash, movie);
         else Lampa.Torrent.start(best, movie);
       };
+      var lim = function () { var L = limits(), q = L.soft || L.maxq; return q ? ' · авто: до ' + name(q) : L.nohdr ? ' · авто: без HDR' : ''; };
       var prev = memGet(movie, season);
       if (prev) {
         if (Lampa.Loading.setText) Lampa.Loading.setText('Открываю ту же раздачу…');
@@ -307,7 +405,9 @@
       Lampa.Loading.setText ? Lampa.Loading.setText('Ищу раздачи…') : 0;
       search(movie, season, function (res) {
         var cands = filter(res, movie, season);
-        if (!cands.length) { Lampa.Loading.stop(); return noty('Подходящих раздач не нашлось (' + res.length + ' всего) — открой «Торренты»'); }
+        // меньше экрана ничего нет — лучше показать крупнее, чем ничего (железо при этом учитывается)
+        if (!cands.length && limits().soft) cands = filter(res, movie, season, true);
+        if (!cands.length) { Lampa.Loading.stop(); return noty('Подходящих раздач не нашлось (' + res.length + ' всего' + (limits().maxq || limits().nohdr ? ', устройство: ' + describe() : '') + ') — открой «Торренты»'); }
         if (Lampa.Loading.setText) Lampa.Loading.setText('Проверяю сиды…');
         choose(cands, function (best) {
           Lampa.Loading.stop();
@@ -361,7 +461,7 @@
     var t0 = Date.now(), done = function () { if (d.parentNode) d.remove(); window.removeEventListener('blur', blur); document.removeEventListener('visibilitychange', vis); clearTimeout(tm); };
     var blur = function () { if (Date.now() - t0 > 500) done(); };
     var vis = function () { if (document.hidden) done(); };
-    var tm = setTimeout(done, 20000);
+    var tm = setTimeout(done, 20000), tk = Date.now(), iv = setInterval(function () { var n = Date.now(); if (n - tk > 3000 || document.hidden || !d.parentNode) { clearInterval(iv); done(); } tk = n; }, 700); // на приставках таймеры стоят, пока плеер поверх
     window.addEventListener('blur', blur); document.addEventListener('visibilitychange', vis);
   }
 
@@ -390,7 +490,61 @@
     } else {
       pick = vids.slice().sort(function (a, b) { return (b.el.length || 0) - (a.el.length || 0); })[0];
     }
-    if (pick) { pick.item.trigger('hover:enter'); closeFiles(); } else hush(false);
+    if (pick) { watch(q, pick.el); pick.item.trigger('hover:enter'); closeFiles(); } else hush(false);
+  }
+
+  // ---------- пошло ли видео ----------
+  // Прошивки обещают больше, чем умеют, поэтому после внешнего плеера на Android смотрим, сдвинулось ли время.
+  // Тяжёлое видео (4K, HDR, HEVC) закрыли за 5 минут с нулём — спрашиваем и запоминаем для этого устройства.
+  var trial = null;
+  function seen(hash) { try { var v = Lampa.Timeline.view(hash); return v ? +v.time || 0 : 0; } catch (e) { return 0; } }
+  function watch(q, el) {
+    trial = null;
+    if (!is('android') || !q.best || field('nq_quality', 'auto') !== 'auto') return;
+    var b = q.best, k = { q: quality(b), hdr: hdr(b), hevc: hevc(b) };
+    if (k.q < 2160 && !k.hdr && !k.hevc) return;
+    if (devGet()['ok' + kind(k)]) return;
+    var hash = el.timeline && el.timeline.hash; if (!hash) return;
+    trial = { k: k, movie: q.movie, hash: hash, was: seen(hash), at: Date.now(), left: false, tick: Date.now() };
+    var t = trial, timer = setInterval(function () {
+      if (trial !== t) return clearInterval(timer);
+      var now = Date.now(), gap = now - t.tick; t.tick = now;
+      var away = document.hidden || (document.hasFocus && !document.hasFocus());
+      if (away || gap > 4000) t.left = true;                 // плеер поверх: окно скрыто или таймеры стояли
+      if (t.left && !away) { clearInterval(timer); setTimeout(function () { back(t); }, 1500); }
+      else if (!t.left && now - t.at > 60000) { clearInterval(timer); trial = null; }
+    }, 1000);
+  }
+  function kind(k) { return (k.q >= 2160 ? '4k' : 'fhd') + (k.hdr ? 'hdr' : k.hevc ? 'hevc' : ''); }
+  function back(t) {
+    if (trial !== t) return; trial = null;
+    var inner = false; try { inner = Lampa.Player.opened(); } catch (e) {}
+    if (inner) return;
+    var now = seen(t.hash), d = devGet();
+    if (now - t.was > 30 || (now > 30 && now !== t.was)) { d['ok' + kind(t.k)] = 1; return devSet(d); }
+    if (Date.now() - t.at > 300000) return;
+    var items = [];
+    if (t.k.hdr) items.push({ title: 'Не показало — открыть без HDR', act: 'nohdr' });
+    if (t.k.q >= 2160) items.push({ title: 'Не показало — открыть в 1080p', act: 'fhd' });
+    else if (!t.k.hdr) items.push({ title: 'Не показало — открыть без HEVC', act: 'nohevc' });
+    items.push({ title: 'Всё показывало, больше не спрашивать', act: 'ok' }, { title: 'Закрыть', act: '' });
+    var ctrl = Lampa.Controller.enabled().name;
+    Lampa.Select.show({
+      title: 'Видео пошло?', items: items,
+      onSelect: function (a) {
+        Lampa.Controller.toggle(ctrl);
+        if (!a.act) return;
+        if (a.act === 'ok') d['ok' + kind(t.k)] = 1;
+        else {
+          if (t.k.hdr) d.nohdr = true;
+          if (a.act === 'fhd') d.maxq = 1080;
+          if (a.act === 'nohevc') d.nohevc = true;
+        }
+        devSet(d);
+        if (a.act !== 'ok') { noty('Запомнил: ' + describe()); run(t.movie); }
+      },
+      onBack: function () { Lampa.Controller.toggle(ctrl); }
+    });
   }
 
   // ---------- кнопка ----------
@@ -405,9 +559,10 @@
   }
 
   function start() {
+    try { detect(); } catch (e) { console.log('neth_quick', e); }
     settings();
     Lampa.Listener.follow('full', function (e) { if (e.type === 'complite') try { button(e); } catch (x) { console.log('neth_quick', x); } });
-    window.neth_quick = { run: run, filter: filter, choose: choose, rank: rank, search: search };
+    window.neth_quick = { run: run, filter: filter, choose: choose, rank: rank, search: search, limits: limits, describe: describe, hdr: hdr, hw: hw, watch: watch };
   }
 
 
