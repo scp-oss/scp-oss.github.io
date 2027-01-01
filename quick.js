@@ -1,11 +1,11 @@
 /* Лампа: «Смотреть сразу» — одна кнопка: лучшая раздача → плеер.
  * Выбор: живые раздачи → лучшее качество → в нём самая большая из хорошо сидируемых → проверка живых сидов.
  * Сериал: раздача с нужным сезоном → сразу первая недосмотренная серия.
- * NETH, v1.9 (2026-12-30): «Авто» — предел качества по экрану и железу; если приставка видео не показала, запоминает это и предлагает полегче */
+ * NETH, v1.9.1 (2026-12-30): «Авто» — предел качества по экрану и железу; если приставка видео не показала, запоминает это и предлагает полегче */
 (function () {
   'use strict';
   if (window.neth_quick_play) return;
-  window.neth_quick_play = '1.9';
+  window.neth_quick_play = '1.9.1';
 
   var S = Lampa.Storage;
   var CAM = /\b(cam|camrip|ts|tc|telesync|telecine|hdts|hdtc|экранк|звук с ts)\b/i;
@@ -66,12 +66,12 @@
   function devGet() { try { return JSON.parse(localStorage.getItem(devKey()) || '{}') || {}; } catch (e) { return {}; } }
   function devSet(v) { try { localStorage.setItem(devKey(), JSON.stringify(v)); } catch (e) {} }
 
-  // Проверенные вручную устройства: прошивка заявляет 4K HEVC, а на деле не показывает
-  var KNOWN = [{ re: /^HK1 Max/i, maxq: 1080, nohdr: true }];
+  // Проверенные вручную устройства: декодер HK1 (RK3368) принимает HEVC 10 бит, но пиксели не отдаёт; 8 или 10 бит, по названию раздачи не узнать
+  var KNOWN = [{ re: /^HK1 Max/i, maxq: 1080, nohdr: true, nohevc: true }];
 
   function detect() {
     var m = model();
-    KNOWN.forEach(function (k) { if (k.re.test(m)) { hw.maxq = k.maxq || 0; hw.nohdr = !!k.nohdr; } });
+    KNOWN.forEach(function (k) { if (k.re.test(m)) { hw.maxq = k.maxq || 0; hw.nohdr = !!k.nohdr; hw.nohevc = !!k.nohevc; } });
     // телевизоры говорят о своей панели прямо
     try {
       if (is('tizen') && window.webapis) {
