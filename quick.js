@@ -1,11 +1,17 @@
 /* Лампа: «Смотреть сразу» — одна кнопка: лучшая раздача → плеер.
  * Выбор: живые раздачи → лучшее качество → в нём самая большая из хорошо сидируемых → проверка живых сидов.
  * Сериал: раздача с нужным сезоном → сразу первая недосмотренная серия.
- * NETH, v1.10 (2027-01-02): язык озвучки — по настоящим дорожкам раздачи, а не по слову «Rus» в названии; пункт в меню */
+ * NETH, v1.10.1 (2027-01-02): язык озвучки — по настоящим дорожкам раздачи, а не по слову «Rus» в названии; пункт в меню */
 (function () {
   'use strict';
   if (window.neth_quick_play) return;
-  window.neth_quick_play = '1.10';
+  window.neth_quick_play = '1.10.1';
+
+  // Сборки Лампы из магазинов приложений прячут торренты и разделы «Парсер» и «TorrServer». Без них плагин не работает — включаем.
+  try {
+    if (window.lampa_settings) window.lampa_settings.torrents_use = true;
+    if (!localStorage.getItem('parser_use')) localStorage.setItem('parser_use', 'true');
+  } catch (e) {}
 
   var S = Lampa.Storage;
   var CAM = /\b(cam|camrip|ts|tc|telesync|telecine|hdts|hdtc|экранк|звук с ts)\b/i;
