@@ -1,11 +1,11 @@
 /* Лампа: «Смотреть сразу» — одна кнопка: лучшая раздача → плеер.
  * Выбор: живые раздачи → лучшее качество → в нём самая большая из хорошо сидируемых → проверка живых сидов.
  * Сериал: раздача с нужным сезоном → сразу первая недосмотренная серия.
- * NETH, v1.9.1 (2026-12-30): «Авто» — предел качества по экрану и железу; если приставка видео не показала, запоминает это и предлагает полегче */
+ * NETH, v1.10 (2027-01-02): язык озвучки — по настоящим дорожкам раздачи, а не по слову «Rus» в названии; пункт в меню */
 (function () {
   'use strict';
   if (window.neth_quick_play) return;
-  window.neth_quick_play = '1.9.1';
+  window.neth_quick_play = '1.10';
 
   var S = Lampa.Storage;
   var CAM = /\b(cam|camrip|ts|tc|telesync|telecine|hdts|hdtc|экранк|звук с ts)\b/i;
@@ -30,6 +30,8 @@
         field: { name: title, description: descr }
       });
     };
+    P('nq_lang', 'select', { ru: 'Русский', uk: 'Украинский', en: 'Английский', orig: 'Язык оригинала', any: 'Любой' }, 'ru',
+      'Язык озвучки', 'Раздачи без этой озвучки не берутся без вопроса. Дорожку включает встроенный плеер; внешний (Vimu, VLC, MX) выбирает её по своим настройкам');
     P('nq_quality', 'select', { auto: 'Авто', any: 'Любое', '2160': 'До 4K', '1080': 'До 1080p', '720': 'До 720p' }, 'auto',
       'Качество', 'Авто — по экрану и железу этого устройства. Остальное — не выше выбранного');
     P('nq_screen', 'select', { auto: 'Определять', '2160': '4K', '1080': 'Full HD', '720': 'HD' }, 'auto',
@@ -49,6 +51,7 @@
     P('nq_live', 'trigger', null, true, 'Проверять сиды', 'Перед выбором подключиться к лучшим раздачам и посчитать живых сидов (5–8 с)');
     P('nq_autoplay', 'trigger', null, true, 'Запускать сразу', 'Фильм — самый большой видеофайл, сериал — первая недосмотренная серия');
     P('nq_first', 'trigger', null, true, 'Кнопка первой', 'Ставить «Смотреть сразу» первой в карточке');
+    P('nq_menu', 'trigger', null, true, 'Пункт в меню', 'Показывать «Смотреть сразу» в главном меню Лампы, оттуда открываются эти настройки. Сработает после перезапуска');
     P('nq_nofiles', 'trigger', null, true, 'Без окна «Файлы»', 'При внешнем плеере сразу оставаться на карточке фильма');
     P('nq_remember', 'trigger', null, true, 'Помнить раздачу', 'Повторно открывать ту же раздачу фильма — плеер (nPlayer, mpv) продолжит с места. Другую раздачу можно выбрать в «Торрентах»');
   }
@@ -235,20 +238,56 @@
     net.silent(Lampa.Torserver.url() + '/torrents', function () {}, function () {}, JSON.stringify({ action: 'drop', hash: h }), { dataType: 'text' });
   }
 
-  function hasRu(r) {
-    if (r.info && r.info.voices && r.info.voices.length) return true;
-    return /(дубляж|(?:^|[^а-яё])(?:дб|п[дмо])(?![а-яё])|\bd\b|\bp\d?\b|\bmvo\b|\bavo\b|рус|rus|многоголос|одноголос|lostfilm|newstudio|hdrezka|кубик|jaskier|tvshows|amedia|ozz)/i.test(r.Title || '');
+  // ---------- язык озвучки ----------
+  var L3 = { rus: 'ru', ru: 'ru', ukr: 'uk', uk: 'uk', ua: 'uk', eng: 'en', en: 'en', fre: 'fr', fra: 'fr', ger: 'de', deu: 'de', spa: 'es', ita: 'it', jpn: 'ja', kor: 'ko', chi: 'zh', zho: 'zh', por: 'pt',
+    pol: 'pl', tur: 'tr', hin: 'hi', swe: 'sv', dan: 'da', nor: 'no', fin: 'fi', dut: 'nl', nld: 'nl', cze: 'cs', ces: 'cs', hun: 'hu', heb: 'he', ara: 'ar', tha: 'th', bel: 'be', kaz: 'kk' };
+  var LNAME = { ru: 'русской', uk: 'украинской', en: 'английской' };
+  function code(v) { v = String(v || '').toLowerCase().split(/[-_]/)[0]; return v === 'und' ? '' : L3[v] || v; }
+  function wantLang(movie) {
+    var v = field('nq_lang', 'ru');
+    return v === 'any' ? '' : v === 'orig' ? code(movie && movie.original_language) : v;
+  }
+  // Языки дорожек раздачи, если парсер их знает; '' — дорожка без указания языка
+  function audio(r) {
+    if (r.nq_aud) return r.nq_aud;
+    var a = (r.ffprobe || []).filter(function (s) { return s && s.codec_type === 'audio'; }).map(function (s) { var t = s.tags || {}; return code(t.language || t.LANGUAGE); });
+    return a.length ? a : (r.languages || []).map(code);
+  }
+  // Русская ли озвучка, судя по названию. «Sub Rus» — это субтитры: вырезаем их до проверки
+  function ruTitle(r) {
+    var t = (r.Title || '').replace(/(?:\bsubs?|\bsubtitles?|субтитры|сабы)(?![a-zа-яё])[\s:]*(?:\([^)]*\)|(?:(?:\d\s*x\s*)?(?:rus?|ukr?|eng?|рус|укр|анг)[a-zа-яё]*[\s,\/+&]*)+)?/gi, ' ');
+    if (/ukr\b|[іїєґ]/i.test(t) && !/\brus\b|рус|дубляж|lostfilm|hdrezka|jaskier|tvshows/i.test(t)) return false;
+    if (/дубляж|\bdub\b|\b[mda]vo\b|рус|\brus\b|многоголос|двухголос|одноголос|закадров|lostfilm|newstudio|hdrezka|linefilm|кубик|колобок|jaskier|tvshows|amedia|\bozz\b/i.test(t)) return true;
+    if (/(?:^|[\s,\/(])(?:ДБ|[ПЛА][ДМО])(?=[\s,\/()]|$)/.test(t)) return true;   // rutor: ДБ, ПМ, ЛМ…
+    return t.split(/[|\/]/).slice(1).some(function (p) { return /^\s*(?:D|[PLA]\d?)(?:\s*,\s*(?:D|[PLA]\d?))*\s*$/.test(p); }) || // megapeer: D, P, L2
+      !!(r.info && r.info.voices && r.info.voices.length);
+  }
+  // 2 — нужная озвучка есть, 1 — неизвестно, 0 — нет
+  function speaks(r, lang) {
+    if (!lang) return 2;
+    var a = audio(r), t = r.Title || '';
+    if (a.indexOf(lang) >= 0) return 2;
+    var open = !a.length || a.indexOf('') >= 0; // о дорожках ничего не известно или часть без языка
+    if (!open) return 0;
+    if (lang === 'ru') return ruTitle(r) ? 2 : /original|[іїєґ]|ukr\b|(?:^|[\s,\/(])СТ(?=[\s,\/()]|$)/i.test(t) ? 0 : 1;
+    if (lang === 'uk') return /ukr\b|[іїєґ]/i.test(t.replace(/\bsubs?\b.*/i, '')) ? 2 : 1;
+    if (lang === 'en') return /original|\beng\b/i.test(t.replace(/\bsubs?\b[\s:]*(\([^)]*\)|[a-z]{3}([\s,\/]+[a-z]{3})*)/gi, '')) ? 2 : 1;
+    return 1;
+  }
+  function byLang(list, lang) {
+    var live = list.filter(function (r) { return (r.Seeders || 0) > 0; }), best = 0, src = live.length ? live : list;
+    src.forEach(function (r) { best = Math.max(best, speaks(r, lang)); });
+    return src.filter(function (r) { return speaks(r, lang) === best; });
   }
 
   // рейтинг: живые → лучшее качество → (в нём) самая большая из хорошо сидируемых
-  function rank(list) {
+  function rank(list, lang) {
+    list = byLang(list, lang === undefined ? wantLang() : lang); // сначала язык: живая русская 1080p лучше английской 4K
     var maxSeeds = Math.max.apply(null, list.map(function (r) { return r.Seeders || 0; }).concat([0]));
     var minSeeds = Math.max(num('nq_minseeds', 0) || 5, Math.round(maxSeeds * 0.02));
     var ok = list.filter(function (r) { return (r.Seeders || 0) >= minSeeds; });
     if (!ok.length) ok = list.filter(function (r) { return (r.Seeders || 0) > 0; });
     if (!ok.length) ok = list.slice();
-    var ru = ok.filter(hasRu);
-    if (ru.length) ok = ru;
     var tiers = {};
     ok.forEach(function (r) { var q = quality(r); (tiers[q] = tiers[q] || []).push(r); });
     var out = [];
@@ -263,8 +302,8 @@
     return out;
   }
 
-  function choose(list, done) {
-    var ranked = rank(list);
+  function choose(list, done, lang) {
+    var ranked = rank(list, lang);
     var top = ranked.slice(0, 4);
     function finish(best) {
       top.forEach(function (r) { if (r !== best && r.nq_hash) drop(r.nq_hash); });
@@ -362,18 +401,18 @@
   function memGet(movie, season) {
     if (!S.get('nq_remember', true)) return null;
     var all = S.get('nq_last', {}) || {}, r = all[memKey(movie, season)];
-    return r && (r.MagnetUri || r.Link) && fits(r, limits()) && Date.now() - (r.at || 0) < 180 * 864e5 ? r : null;
+    return r && (r.MagnetUri || r.Link) && fits(r, limits()) && (speaks(r, wantLang(movie)) || r.okl === wantLang(movie)) && Date.now() - (r.at || 0) < 180 * 864e5 ? r : null;
   }
   function memSet(movie, season, b) {
     var all = S.get('nq_last', {}) || {}, keys = Object.keys(all);
     if (keys.length > 300) keys.sort(function (a, c) { return (all[a].at || 0) - (all[c].at || 0); }).slice(0, keys.length - 300).forEach(function (k) { delete all[k]; });
-    all[memKey(movie, season)] = { MagnetUri: b.MagnetUri, Link: b.Link, Title: b.Title, Size: b.Size, size: b.size, at: Date.now() };
+    all[memKey(movie, season)] = { MagnetUri: b.MagnetUri, Link: b.Link, Title: b.Title, Size: b.Size, size: b.size, nq_aud: audio(b), okl: b.okl, at: Date.now() };
     S.set('nq_last', all);
   }
 
   function run(movie) {
     if (!Lampa.Torserver.url()) return noty('Не задан TorrServer в настройках');
-    var serial = !!movie.name;
+    var serial = !!movie.name, lang = wantLang(movie);
     var go = function (season) {
       Lampa.Loading.start(function () { Lampa.Loading.stop(); quick = null; });
       var open = function (best, again) {
@@ -381,6 +420,7 @@
         var live = best.nq_live ? ' · пиров в сети ' + best.nq_live.total : '';
         noty((again ? 'Та же раздача, что в прошлый раз: ' : '') + (best.Title || '').slice(0, 90) + ' · ' + (best.size || Lampa.Utils.bytesToSize(best.Size)) + live + lim());
         memSet(movie, season, best);
+        sound = { lang: lang, at: Date.now(), done: {} };
         quick = { serial: serial, season: season, at: Date.now(), movie: movie, best: best };
         if (S.get('nq_autoplay', true) && S.get('nq_nofiles', true)) hush(true);
         // раздача уже добавлена при проверке — открываем по хэшу, без повторного добавления
@@ -408,17 +448,57 @@
         // меньше экрана ничего нет — лучше показать крупнее, чем ничего (железо при этом учитывается)
         if (!cands.length && limits().soft) cands = filter(res, movie, season, true);
         if (!cands.length) { Lampa.Loading.stop(); return noty('Подходящих раздач не нашлось (' + res.length + ' всего' + (limits().maxq || limits().nohdr ? ', устройство: ' + describe() : '') + ') — открой «Торренты»'); }
-        if (Lampa.Loading.setText) Lampa.Loading.setText('Проверяю сиды…');
-        choose(cands, function (best) {
-          Lampa.Loading.stop();
-          if (!best) return noty('Не выбрал раздачу');
-          open(best, false);
+        // нужная озвучка нашлась только крупнее экрана — это лучше, чем другой язык
+        var has = function (l) { return l.some(function (r) { return speaks(r, lang) === 2 && (r.Seeders || 0) > 0; }); };
+        if (limits().soft && !has(cands)) { var more = filter(res, movie, season, true); if (has(more)) cands = more; }
+        var pick = function () {
+          if (Lampa.Loading.setText) Lampa.Loading.setText('Проверяю сиды…');
+          choose(cands, function (best) {
+            Lampa.Loading.stop();
+            if (!best) return noty('Не выбрал раздачу');
+            if (!speaks(best, lang)) best.okl = lang; // согласились на другой язык: в следующий раз не спрашивать
+            open(best, false);
+          }, lang);
+        };
+        if (speaks(byLang(cands, lang)[0], lang)) return pick();
+        Lampa.Loading.stop();
+        var ctrl = Lampa.Controller.enabled().name;
+        Lampa.Select.show({
+          title: 'Раздач с ' + (LNAME[lang] || 'нужной') + ' озвучкой нет', items: [{ title: 'Не открывать' }, { title: 'Открыть с другим языком', yes: true }],
+          onSelect: function (a) {
+            Lampa.Controller.toggle(ctrl);
+            if (a.yes) { Lampa.Loading.start(function () { Lampa.Loading.stop(); quick = null; }); pick(); }
+          },
+          onBack: function () { Lampa.Controller.toggle(ctrl); }
         });
       }, function (e) { Lampa.Loading.stop(); noty('Парсер не ответил: ' + (e || '')); });
       }
     };
     if (serial) askSeason(movie, go); else go(0);
   }
+
+  // ---------- дорожка во встроенном плеере ----------
+  // Один раз на файл: если потом дорожку сменили руками, не мешаем
+  var sound = null;
+  function setSound(e) {
+    var t = [].slice.call((e && e.tracks) || []), d = {};
+    if (!sound || !sound.lang || t.length < 2) return;
+    try { d = Lampa.Player.playdata() || {}; } catch (x) {}
+    if (!d.torrent_hash || sound.done[d.url]) return;
+    if (!sound.hash) { if (Date.now() - sound.at > 180000) return; sound.hash = d.torrent_hash; }
+    if (sound.hash !== d.torrent_hash) return;
+    sound.done[d.url] = 1;
+    var lg = function (x) { return code(x.language || x.lang); }, now = t.filter(function (x) { return x.selected === true || x.enabled === true; })[0];
+    if (now && lg(now) === sound.lang) return;
+    var need = t.filter(function (x) { return lg(x) === sound.lang; })[0];
+    if (!need) return;
+    t.forEach(function (x) { x.selected = false; if (window.AudioTrack && x instanceof window.AudioTrack) x.enabled = x === need; });
+    need.enabled = true; need.selected = true;
+  }
+  try {
+    Lampa.PlayerVideo.listener.follow('tracks', setSound);
+    Lampa.PlayerVideo.listener.follow('webos_tracks', setSound);
+  } catch (e) {}
 
   // ---------- автозапуск файла ----------
   var listItems = [];
@@ -558,11 +638,20 @@
     if (S.get('nq_first', true)) box.prepend(btn); else box.append(btn);
   }
 
+  function menu() {
+    if (!S.get('nq_menu', true) || !Lampa.Menu || !Lampa.Menu.addButton) return;
+    Lampa.Menu.addButton('<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>', 'Смотреть сразу', function () {
+      Lampa.Controller.toggle('settings');
+      Lampa.Settings.create('neth_quick');
+    });
+  }
+
   function start() {
     try { detect(); } catch (e) { console.log('neth_quick', e); }
     settings();
+    try { menu(); } catch (e) { console.log('neth_quick', e); }
     Lampa.Listener.follow('full', function (e) { if (e.type === 'complite') try { button(e); } catch (x) { console.log('neth_quick', x); } });
-    window.neth_quick = { run: run, filter: filter, choose: choose, rank: rank, search: search, limits: limits, describe: describe, hdr: hdr, hw: hw, watch: watch };
+    window.neth_quick = { run: run, filter: filter, choose: choose, rank: rank, search: search, limits: limits, describe: describe, hdr: hdr, hw: hw, watch: watch, speaks: speaks, setSound: setSound };
   }
 
 
